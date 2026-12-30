@@ -44,6 +44,7 @@
 # It is automatically run by cmake when opnd_defs.txt or codec_<version>.txt
 # change.
 
+from collections import namedtuple
 import os
 import re
 import sys
@@ -757,6 +758,733 @@ def opndset_naming(patterns, opndtab):
         p.set_generated_name(function_name)
     return (patterns, opndsettab)
 
+
+DISASM_A64_STORE = 1 << 0
+DISASM_A64_POST_INDEX = 1 << 1
+DISASM_A64_PRE_INDEX = 1 << 2
+DISASM_A64_ATOMIC_RMW = 1 << 3
+DISASM_A64_REG_LIST = 1 << 4
+DISASM_A64_REG_GROUP8 = 1 << 5
+DISASM_A64_MEMX0_AS_REG = 1 << 6
+DISASM_A64_IS_SVE = 1 << 7
+DISASM_A64_HAS_ZERO_FP = 1 << 8
+DISASM_A64_LOGIC_IMM = 1 << 9
+DISASM_A64_MSR = 1 << 10
+DISASM_A64_CBZ = 1 << 11
+DISASM_A64_TBZ = 1 << 12
+DISASM_A64_DOT_DOUBLE_SZ = 1 << 13
+DISASM_A64_SVE_GOV_BEFORE_MEM = 1 << 14
+DISASM_A64_SVE_MUL_VL = 1 << 15
+DISASM_A64_HAS_PRFOP = 1 << 16
+DISASM_A64_IMM5_DUP = 1 << 17
+DISASM_A64_INS_IMM5_IDX = 1 << 18
+DISASM_A64_INS_IMM5_IMM4 = 1 << 19
+DISASM_A64_REG_LIST_IDX = 1 << 20
+DISASM_A64_TRAILING_ZERO_IMM = 1 << 21
+DISASM_A64_NEON_TBL = 1 << 22
+DISASM_A64_UNSUFFIXED_PRED = 1 << 23
+DISASM_A64_BFDOT_2H = 1 << 24
+DISASM_A64_SCALAR_REDUCE = 1 << 25
+DISASM_A64_SYS = 1 << 26
+DISASM_A64_DOT_4B = 1 << 27
+DISASM_A64_VINDEX_H_HS = 1 << 28
+DISASM_A64_FORCE_Q_DST = 1 << 29
+DISASM_A64_FORCE_Q_SRC = 1 << 30
+DISASM_A64_SHLL_SHIFT = 1 << 31
+DISASM_A64_KEEP_1D = 1 << 32
+DISASM_A64_SCALAR_D = 1 << 33
+DISASM_A64_ATOMIC_SRC_FIRST = 1 << 34
+
+_DISASM_A64_FLAG_SPECS = (
+    ('DISASM_A64_STORE', 0),
+    ('DISASM_A64_POST_INDEX', 1),
+    ('DISASM_A64_PRE_INDEX', 2),
+    ('DISASM_A64_ATOMIC_RMW', 3),
+    ('DISASM_A64_REG_LIST', 4),
+    ('DISASM_A64_REG_GROUP8', 5),
+    ('DISASM_A64_MEMX0_AS_REG', 6),
+    ('DISASM_A64_IS_SVE', 7),
+    ('DISASM_A64_HAS_ZERO_FP', 8),
+    ('DISASM_A64_LOGIC_IMM', 9),
+    ('DISASM_A64_MSR', 10),
+    ('DISASM_A64_CBZ', 11),
+    ('DISASM_A64_TBZ', 12),
+    ('DISASM_A64_DOT_DOUBLE_SZ', 13),
+    ('DISASM_A64_SVE_GOV_BEFORE_MEM', 14),
+    ('DISASM_A64_SVE_MUL_VL', 15),
+    ('DISASM_A64_HAS_PRFOP', 16),
+    ('DISASM_A64_IMM5_DUP', 17),
+    ('DISASM_A64_INS_IMM5_IDX', 18),
+    ('DISASM_A64_INS_IMM5_IMM4', 19),
+    ('DISASM_A64_REG_LIST_IDX', 20),
+    ('DISASM_A64_TRAILING_ZERO_IMM', 21),
+    ('DISASM_A64_NEON_TBL', 22),
+    ('DISASM_A64_UNSUFFIXED_PRED', 23),
+    ('DISASM_A64_BFDOT_2H', 24),
+    ('DISASM_A64_SCALAR_REDUCE', 25),
+    ('DISASM_A64_SYS', 26),
+    ('DISASM_A64_DOT_4B', 27),
+    ('DISASM_A64_VINDEX_H_HS', 28),
+    ('DISASM_A64_FORCE_Q_DST', 29),
+    ('DISASM_A64_FORCE_Q_SRC', 30),
+    ('DISASM_A64_SHLL_SHIFT', 31),
+    ('DISASM_A64_KEEP_1D', 32),
+    ('DISASM_A64_SCALAR_D', 33),
+    ('DISASM_A64_ATOMIC_SRC_FIRST', 34),
+)
+
+DisasmDesc = namedtuple('DisasmDesc', (
+    'flags',
+    'skip_dst_mask',
+    'skip_src_mask',
+    'vec_dst_mask',
+    'vec_src_mask',
+    'elem_only_dst_mask',
+    'elem_only_src_mask',
+    'double_sz_dst_mask',
+    'double_sz_src_mask',
+    'half_sz_dst_mask',
+    'half_sz_src_mask',
+    'no_comma_before_src_mask',
+    'omit_if_zero_src_mask',
+    'list_dst_mask',
+    'list_src_mask',
+    'sz_src_idx',
+    'fixed_elem_sz',
+    'idx_src_idx',
+    'idx_target_is_dst',
+    'idx_target_idx',
+    'idx_elem_sz',
+    'cmode_src_idx',
+    'cmode_is_msl',
+    'zero_fp_src_idx',
+    'post_off_src_idx',
+))
+
+_SZ_OPNDS = frozenset({
+    'bhsd_sz', 'bhs_sz', 'hs_sz', 'hs_fsz', 'b_sz', 'bd_sz', 'sd_sz', 'h_sz',
+    'b_const_sz', 'h_const_sz', 's_const_sz', 'd_const_sz', 'vmsz',
+    'bhsd_immh_sz', 'hsd_immh_sz', 'bh_imm5_sz', 'bhs_imm5_sz',
+    'bhs_imm5_sz_s', 'bhsd_imm5_sz', 'bhsd_imm5_sz_s',
+})
+_IMPLICIT_OPNDS = frozenset({'impx16', 'impx17', 'impx30', 'impsp'})
+_GROUP8_SKIP = frozenset({'x0p1', 'x0p2', 'x0p3', 'x0p4', 'x0p5', 'x0p6', 'x0p7'})
+_MEM_OFF_OPNDS = frozenset({
+    'mem7off', 'mem7off_tag', 'mem9off', 'mem9off_tag', 'mem_s_imm9_off',
+    'x16imm', 'x16immvr', 'x16immvs',
+})
+_POST_MEM_OPNDS = frozenset({
+    'mem7post', 'mem9post', 'mem9qpost', 'mem7post_tag', 'mem9post_tag',
+})
+_PRE_MEM_OPNDS = frozenset({
+    'mem7off', 'mem7off_tag', 'mem9off', 'mem9off_tag', 'mem_s_imm9_off',
+})
+_SVE_KEEP_TIED_OPCS = frozenset({
+    'add', 'aesd', 'aese', 'aesimc', 'aesmc', 'and', 'bcax', 'bsl', 'bsl1n',
+    'bsl2n', 'cadd', 'eor', 'eor3', 'ext', 'ftmad', 'mul', 'nbsl', 'orr',
+    'sm4e', 'smax', 'smin', 'sqadd', 'sqcadd', 'sqsub', 'sub', 'subr',
+    'umax', 'umin', 'uqadd', 'uqsub', 'xar',
+})
+_IDX_ELEM_MAP = {
+    'index0': 0, 'index1': 1, 'index2': 2, 'index3': 3,
+    'vindex_H': 4, 'vindex_S': 2, 'vindex_D1': 3,
+    'vindex_SD': 4, 'vindex_HS_2lane': 5,
+    'i1_index_20': 4, 'i2_index_11': 4, 'i2_index_19': 4,
+    'i3_index_11': 4, 'i3_index_19': 4, 'imm2idx': 4, 'imm2_tsz_index': 4,
+}
+_SCALAR_VEC_REDUCE_OPCS = frozenset({
+    'addv', 'saddlv', 'uaddlv', 'smaxv', 'sminv', 'umaxv', 'uminv',
+    'fmaxv', 'fminv', 'fmaxnmv', 'fminnmv',
+})
+_FIXED_BYTE_OPCS = frozenset({
+    'and', 'ands', 'bic', 'bics', 'bif', 'bit', 'bsl', 'cnt', 'eor', 'not',
+    'orn', 'orr', 'pmul', 'rbit', 'aesd', 'aese', 'aesmc', 'aesimc', 'ext',
+})
+_NARROWING_OPCS = frozenset({
+    'addhn', 'addhn2', 'raddhn', 'raddhn2', 'subhn', 'subhn2',
+    'rsubhn', 'rsubhn2', 'sqxtn', 'sqxtn2', 'uqxtn', 'uqxtn2',
+    'sqxtun', 'sqxtun2', 'xtn', 'xtn2', 'fcvtn', 'fcvtn2', 'fcvtxn', 'fcvtxn2',
+})
+_WIDENING_OPCS = frozenset({
+    'saddl', 'saddl2', 'uaddl', 'uaddl2', 'ssubl', 'ssubl2',
+    'usubl', 'usubl2', 'saddw', 'saddw2', 'uaddw', 'uaddw2',
+    'ssubw', 'ssubw2', 'usubw', 'usubw2', 'smull', 'smull2',
+    'umull', 'umull2', 'smlal', 'smlal2', 'umlal', 'umlal2',
+    'smlsl', 'smlsl2', 'umlsl', 'umlsl2', 'sqdmull', 'sqdmull2',
+    'sqdmlal', 'sqdmlal2', 'sqdmlsl', 'sqdmlsl2', 'pmull', 'pmull2',
+    'fcvtl', 'fcvtl2', 'sabal', 'sabal2', 'sabdl', 'sabdl2',
+    'saddlp', 'uaddlp', 'sadalp', 'uadalp', 'uabal', 'uabal2',
+    'uabdl', 'uabdl2', 'saddlv', 'uaddlv', 'shll', 'shll2',
+    'sshll', 'sshll2', 'ushll', 'ushll2', 'sxtl', 'sxtl2', 'uxtl', 'uxtl2',
+})
+_WIDENING_2W_OPCS = frozenset({
+    'saddw', 'saddw2', 'uaddw', 'uaddw2', 'ssubw', 'ssubw2', 'usubw', 'usubw2',
+})
+_DOT_OPCS = frozenset({
+    'sdot', 'udot', 'sudot', 'usdot', 'smmla', 'ummla', 'usmmla',
+})
+_VEC_Q_OPCS = frozenset({
+    'bcax', 'eor3', 'rax1', 'xar', 'movi', 'sha1su0', 'sha1su1',
+    'sha256su0', 'sha256su1', 'sha512su0', 'sha512su1', 'sm3partw1',
+    'sm3partw2', 'sm3ss1', 'sm3tt1a', 'sm3tt1b', 'sm3tt2a', 'sm3tt2b',
+    'sm4e', 'sm4ekey', 'bfcvtn', 'bfcvtn2', 'bfmmla', 'bfmlalb', 'bfmlalt',
+}) | _DOT_OPCS
+_VEC_Q16_ONLY_OPCS = frozenset({
+    'sha1c', 'sha1m', 'sha1p', 'sha256h', 'sha256h2', 'sha512h', 'sha512h2',
+})
+_DQ_VEC_PREFIXES = ('dq', 'vt', 'vdq')
+_DQ_VEC_EXACT = frozenset({
+    'bhsd_size_reg0', 'bhsd_size_reg5', 'bhsd_size_reg16',
+    'hsd_size_reg0', 'hsd_size_reg5', 'hsd_size_reg16',
+})
+_SIMD_Q_OR_D_EXACT = frozenset({
+    's0', 's5', 's16', 'd0', 'd5', 'd10', 'd16',
+    'sd0', 'sd5', 'sd16', 'q0', 'q5', 'q10', 'q16',
+    'q0p1', 'q0p2', 'q0p3', 'q4_16',
+})
+
+
+class _DisasmDescState:
+    """Mutable builder state for aarch64_disasm_desc_t fields."""
+
+    def __init__(self):
+        self.flags = 0
+        self.skip_dst_mask = 0
+        self.skip_src_mask = 0
+        self.vec_dst_mask = 0
+        self.vec_src_mask = 0
+        self.elem_only_dst_mask = 0
+        self.elem_only_src_mask = 0
+        self.double_sz_dst_mask = 0
+        self.double_sz_src_mask = 0
+        self.half_sz_dst_mask = 0
+        self.half_sz_src_mask = 0
+        self.no_comma_before_src_mask = 0
+        self.omit_if_zero_src_mask = 0
+        self.list_dst_mask = 0
+        self.list_src_mask = 0
+        self.sz_src_idx = -1
+        self.fixed_elem_sz = -1
+        self.idx_src_idx = -1
+        self.idx_target_is_dst = 0
+        self.idx_target_idx = -1
+        self.idx_elem_sz = -1
+        self.cmode_src_idx = -1
+        self.cmode_is_msl = 0
+        self.zero_fp_src_idx = -1
+        self.post_off_src_idx = -1
+
+    def to_desc(self):
+        return DisasmDesc(*(getattr(self, field) for field in DisasmDesc._fields))
+
+
+def _is_mem_opnd(o):
+    if o.endswith(('off', 'off_tag')) or o in ('prfop', 'prfop4'):
+        return False
+    return o.startswith(('mem', 'svemem', 'prf', 'sveprf'))
+
+
+def _is_dq_or_vec(o):
+    return o.startswith(_DQ_VEC_PREFIXES) or o in _DQ_VEC_EXACT
+
+
+def _is_sve_pattern(p, dsts, srcs):
+    if p.feat in ('SVE', 'SVE2'):
+        return True
+    return any(
+        o.startswith(('z_', 'z3_', 'z4_', 'svemem', 'sveprf')) or
+        o in ('z0', 'z5') or
+        (o.startswith('p') and not o.startswith('prf') and
+         o not in ('pstate', 'pred_constr'))
+        for o in dsts + srcs)
+
+
+def _classify_mem_and_reg_lists(state, opc, dsts, srcs, srcs_raw, is_sve):
+    if 'memx0' in dsts + srcs:
+        state.flags |= DISASM_A64_MEMX0_AS_REG
+
+    has_mem_dst = any(_is_mem_opnd(o) and o != 'memx0' for o in dsts)
+    has_mem_src = any(_is_mem_opnd(o) and o != 'memx0' for o in srcs)
+    if has_mem_dst and has_mem_src:
+        state.flags |= DISASM_A64_ATOMIC_RMW
+    elif has_mem_dst:
+        state.flags |= DISASM_A64_STORE
+
+    if any(o in _POST_MEM_OPNDS for o in dsts + srcs):
+        state.flags |= DISASM_A64_POST_INDEX
+    elif (any(o in ('memvm', 'memvr', 'memvs') for o in dsts + srcs) and
+          any(o in ('x16imm', 'x16immvr', 'x16immvs') for o in srcs)):
+        state.flags |= DISASM_A64_POST_INDEX
+    elif any(o in _PRE_MEM_OPNDS for o in srcs):
+        state.flags |= DISASM_A64_PRE_INDEX
+
+    if 'vt0' in dsts:
+        state.flags |= DISASM_A64_REG_LIST
+        for i, o in enumerate(dsts):
+            if o.startswith('vt'):
+                state.list_dst_mask |= 1 << i
+    elif 'q0p1' in dsts:
+        state.flags |= DISASM_A64_REG_LIST
+        for i, o in enumerate(dsts):
+            if o in ('q0', 'q0p1', 'q0p2', 'q0p3'):
+                state.list_dst_mask |= 1 << i
+    elif 'memvs' in srcs and 'q0' in dsts:
+        state.flags |= DISASM_A64_REG_LIST
+        state.list_dst_mask |= 1 << 0
+    elif 'memvr' in srcs and 'dq0' in dsts:
+        state.flags |= DISASM_A64_REG_LIST
+        for i, o in enumerate(dsts):
+            if o.startswith('dq0'):
+                state.list_dst_mask |= 1 << i
+                state.vec_dst_mask |= 1 << i
+    elif 'z_msz_bhsd_0p1' in dsts:
+        state.flags |= DISASM_A64_REG_LIST
+        for i, o in enumerate(dsts):
+            if o.startswith('z_'):
+                state.list_dst_mask |= 1 << i
+
+    if 'vt0' in srcs:
+        state.flags |= DISASM_A64_REG_LIST
+        for i, o in enumerate(srcs):
+            if o.startswith('vt'):
+                state.list_src_mask |= 1 << i
+    elif 'q0p1' in srcs:
+        state.flags |= DISASM_A64_REG_LIST
+        for i, o in enumerate(srcs):
+            if o in ('q0', 'q0p1', 'q0p2', 'q0p3'):
+                state.list_src_mask |= 1 << i
+    elif 'memvs' in dsts and 'q0' in srcs:
+        state.flags |= DISASM_A64_REG_LIST
+        state.list_src_mask |= 1 << 0
+    elif 'z_msz_bhsd_0p1' in srcs:
+        state.flags |= DISASM_A64_REG_LIST
+        for i, o in enumerate(srcs):
+            if o.startswith('z_'):
+                state.list_src_mask |= 1 << i
+    elif 'z_size_bhsd_5p1' in srcs:
+        state.flags |= DISASM_A64_REG_LIST
+        for i, o in enumerate(srcs):
+            if o in ('z_size_bhsd_5', 'z_size_bhsd_5p1'):
+                state.list_src_mask |= 1 << i
+
+    if 'memvs' in dsts + srcs:
+        state.flags |= DISASM_A64_REG_LIST_IDX
+        state.elem_only_dst_mask |= state.list_dst_mask
+        state.elem_only_src_mask |= state.list_src_mask
+
+    if any('_vl' in o for o in dsts + srcs):
+        state.flags |= DISASM_A64_SVE_MUL_VL
+    has_prfop = any(o in ('prfop', 'prfop4') for o in srcs)
+    if has_prfop:
+        state.flags |= DISASM_A64_HAS_PRFOP
+    if (not is_sve and opc in ('cmeq', 'cmge', 'cmgt', 'cmle', 'cmlt') and
+        'dq16' not in srcs and 'd16' not in srcs):
+        state.flags |= DISASM_A64_TRAILING_ZERO_IMM
+    if (is_sve and opc in ('decp', 'incp', 'sqdecp', 'sqincp', 'uqdecp', 'uqincp') and
+        dsts and dsts[0].startswith('z')):
+        state.flags |= DISASM_A64_UNSUFFIXED_PRED
+    if opc in ('sys', 'sysl'):
+        state.flags |= DISASM_A64_SYS
+    if (opc in ('addv', 'uaddlv', 'saddlv', 'umaxv', 'uminv', 'smaxv', 'sminv') and
+        dsts == ['dq0']):
+        state.flags |= DISASM_A64_SCALAR_REDUCE
+        if opc in ('uaddlv', 'saddlv'):
+            state.double_sz_dst_mask |= 1 << 0
+    if (is_sve and not has_prfop and
+        any('.gov' in o for o in srcs_raw) and
+        any(o.startswith('svemem') for o in srcs)):
+        state.flags |= DISASM_A64_SVE_GOV_BEFORE_MEM
+    if 'x0p7' in dsts + srcs:
+        state.flags |= DISASM_A64_REG_GROUP8
+
+
+def _compute_skip_and_modifiers(state, opc, dsts, srcs, srcs_raw, is_sve):
+    for i, o in enumerate(srcs):
+        if o in _SZ_OPNDS:
+            state.sz_src_idx = i
+            state.skip_src_mask |= 1 << i
+            break
+
+    gov_indices = [i for i, o in enumerate(srcs_raw) if '.gov' in o]
+    first_gov_idx = gov_indices[0] if gov_indices else -1
+    wb_flags = DISASM_A64_POST_INDEX | DISASM_A64_PRE_INDEX
+
+    for i, o in enumerate(dsts):
+        if o in _IMPLICIT_OPNDS:
+            state.skip_dst_mask |= 1 << i
+        if (state.flags & DISASM_A64_REG_GROUP8) and o in _GROUP8_SKIP:
+            state.skip_dst_mask |= 1 << i
+        if (state.flags & wb_flags) and o == 'x5sp':
+            state.skip_dst_mask |= 1 << i
+        if (state.flags & DISASM_A64_ATOMIC_RMW) and _is_mem_opnd(o):
+            state.skip_dst_mask |= 1 << i
+
+    dst_set = set(dsts)
+    if (state.flags & DISASM_A64_ATOMIC_RMW) and not any(
+            o in dst_set and not _is_mem_opnd(o) for o in srcs):
+        state.flags |= DISASM_A64_ATOMIC_SRC_FIRST
+    for i, o in enumerate(srcs):
+        if o in _IMPLICIT_OPNDS:
+            state.skip_src_mask |= 1 << i
+        if (state.flags & DISASM_A64_REG_GROUP8) and o in _GROUP8_SKIP:
+            state.skip_src_mask |= 1 << i
+        if (state.flags & wb_flags) and o == 'x5sp':
+            state.skip_src_mask |= 1 << i
+        if o in _MEM_OFF_OPNDS:
+            if state.flags & DISASM_A64_POST_INDEX:
+                state.post_off_src_idx = i
+            state.skip_src_mask |= 1 << i
+        if (state.flags & DISASM_A64_ATOMIC_RMW) and _is_mem_opnd(o):
+            state.skip_src_mask |= 1 << i
+        if o in dst_set and not _is_mem_opnd(o) and o not in _IMPLICIT_OPNDS:
+            if not is_sve:
+                state.skip_src_mask |= 1 << i
+            elif first_gov_idx >= 0:
+                if i < first_gov_idx:
+                    state.skip_src_mask |= 1 << i
+            elif opc not in _SVE_KEEP_TIED_OPCS:
+                state.skip_src_mask |= 1 << i
+        if o.startswith('cmode'):
+            state.cmode_src_idx = i
+            state.skip_src_mask |= 1 << i
+            if o == 'cmode4_s_sz_msl':
+                state.cmode_is_msl = 1
+        if o == 'zero_fp_const':
+            state.flags |= DISASM_A64_HAS_ZERO_FP
+            state.zero_fp_src_idx = i
+        if o in ('lsl', 'mul', 'shift3', 'shift4', 'ext') and i + 1 < len(srcs):
+            state.no_comma_before_src_mask |= 1 << (i + 1)
+            if o == 'lsl':
+                state.omit_if_zero_src_mask |= 1 << (i + 1)
+
+
+def _compute_indexed_opnd(state, opc, dsts, srcs, is_sve):
+    for i, o in enumerate(srcs):
+        if o not in _IDX_ELEM_MAP:
+            continue
+        state.idx_src_idx = i
+        state.skip_src_mask |= 1 << i
+        state.idx_elem_sz = _IDX_ELEM_MAP[o]
+        if opc == 'ins':
+            state.idx_target_is_dst = 1
+            state.idx_target_idx = 0
+            state.elem_only_dst_mask |= 1 << 0
+        elif 'memvs' in dsts + srcs:
+            state.idx_target_is_dst = 0 if (state.flags & DISASM_A64_STORE) else 1
+            state.idx_target_idx = 0
+        else:
+            if opc == 'bfdot' and o == 'vindex_S':
+                state.flags |= DISASM_A64_BFDOT_2H
+            if opc in ('sdot', 'udot', 'sudot', 'usdot') and o in ('vindex_SD', 'vindex_S'):
+                state.flags |= DISASM_A64_DOT_4B
+            if o == 'vindex_H' and 'hs_sz' in srcs:
+                state.flags |= DISASM_A64_VINDEX_H_HS
+            for j in range(i - 1, -1, -1):
+                if (not (state.skip_src_mask & (1 << j)) and
+                    srcs[j].startswith(('d', 'q', 'z', 'sd'))):
+                    state.idx_target_is_dst = 0
+                    state.idx_target_idx = j
+                    if not is_sve:
+                        state.elem_only_src_mask |= 1 << j
+                        state.vec_src_mask |= 1 << j
+                    break
+        break
+
+    if (opc in ('umov', 'smov') and len(srcs) > 1 and
+        srcs[0] == 'q5' and srcs[1] == 'imm5_idx'):
+        state.elem_only_src_mask |= 1 << 0
+        state.vec_src_mask |= 1 << 0
+        state.idx_src_idx = 1
+        state.skip_src_mask |= 1 << 1
+        state.idx_target_is_dst = 0
+        state.idx_target_idx = 0
+        state.idx_elem_sz = 4
+    elif opc == 'fmov' and dsts == ['q0', 'vindex_D1']:
+        state.flags |= DISASM_A64_INS_IMM5_IDX
+        state.skip_dst_mask |= 1 << 1
+        state.elem_only_dst_mask |= 1 << 0
+        state.vec_dst_mask |= 1 << 0
+        state.idx_elem_sz = 3
+    elif opc == 'ins' and dsts == ['q0', 'imm5_idx']:
+        state.flags |= DISASM_A64_INS_IMM5_IDX
+        state.skip_dst_mask |= 1 << 1
+        state.elem_only_dst_mask |= 1 << 0
+        state.vec_dst_mask |= 1 << 0
+    elif opc == 'ins' and dsts == ['q0', 'imm5'] and srcs == ['q5', 'imm4idx']:
+        state.flags |= DISASM_A64_INS_IMM5_IMM4
+        state.skip_dst_mask |= 1 << 1
+        state.skip_src_mask |= 1 << 1
+        state.elem_only_dst_mask |= 1 << 0
+        state.vec_dst_mask |= 1 << 0
+        state.elem_only_src_mask |= 1 << 0
+        state.vec_src_mask |= 1 << 0
+    elif opc == 'dup' and len(srcs) >= 2 and srcs[1] == 'imm5':
+        state.flags |= DISASM_A64_IMM5_DUP
+        state.skip_src_mask |= 1 << 1
+        if dsts and dsts[0] in ('d0', 'q0'):
+            state.vec_dst_mask |= 1 << 0
+        state.elem_only_src_mask |= 1 << 0
+        state.vec_src_mask |= 1 << 0
+
+
+def _compute_vec_masks(state, opc, dsts, srcs, is_sve):
+    if opc in ('shll', 'shll2'):
+        state.flags |= DISASM_A64_SHLL_SHIFT
+    if opc in ('sadalp', 'saddlp', 'uadalp', 'uaddlp', 'pmull', 'pmull2'):
+        state.flags |= DISASM_A64_KEEP_1D
+
+    if 0 <= state.cmode_src_idx < len(srcs):
+        co = srcs[state.cmode_src_idx]
+        if co == 'cmode4_b_sz':
+            state.fixed_elem_sz = 0
+        elif co == 'cmode_h_sz':
+            state.fixed_elem_sz = 1
+        elif co in ('cmode_s_sz', 'cmode4_s_sz_msl'):
+            state.fixed_elem_sz = 2
+        if dsts and _is_dq_or_vec(dsts[0]):
+            state.vec_dst_mask |= 1 << 0
+        return
+
+    if state.sz_src_idx >= 0 and not is_sve:
+        sz_opnd = srcs[state.sz_src_idx]
+        is_wide_sz = (sz_opnd == 'hsd_immh_sz' or
+                      (sz_opnd == 'sd_sz' and opc in _NARROWING_OPCS) or
+                      opc in ('bfcvtn', 'bfcvtn2'))
+        is_h_vec = (sz_opnd == 'h_sz' and
+                    dsts in (['d0'], ['q0']) and
+                    bool(srcs) and srcs[0] in ('d5', 'q5'))
+        is_scalar_widening = bool(
+            dsts in (['h0'], ['s0'], ['d0']) and
+            ((srcs and srcs[0] in ('h5', 's5')) or
+             opc in ('sqdmlal', 'sqdmlsl', 'sqdmull')))
+        if (opc in _WIDENING_OPCS and not opc.endswith(('lp', 'lv')) and
+            not is_scalar_widening):
+            state.flags |= DISASM_A64_FORCE_Q_DST
+        if (not is_wide_sz and opc in _NARROWING_OPCS and
+            not opc.endswith('2') and not opc.startswith('fcvt')):
+            state.flags |= DISASM_A64_FORCE_Q_SRC
+
+        vec_dst_opcs = (_WIDENING_OPCS | _NARROWING_OPCS | _VEC_Q_OPCS)
+        extra_dst_ok = (is_wide_sz or is_h_vec or opc in vec_dst_opcs or
+                        opc == 'dup' or 'memvs' in srcs or 'memvm' in srcs or
+                        (opc == 'fmov' and dsts == ['q0'] and 'd_const_sz' in srcs))
+        double_sz_extra = _WIDENING_2W_OPCS | frozenset({
+            'fmlal', 'fmlal2', 'fmlsl', 'fmlsl2',
+            'bfdot', 'bfmmla', 'bfmlalb', 'bfmlalt',
+        })
+        for i, o in enumerate(dsts):
+            if (opc in _SCALAR_VEC_REDUCE_OPCS and i == 0) or is_scalar_widening:
+                continue
+            if opc in _VEC_Q16_ONLY_OPCS:
+                continue
+            if _is_dq_or_vec(o) or (o in ('d0', 'q0', 'q0p1', 'q0p2', 'q0p3') and extra_dst_ok):
+                state.vec_dst_mask |= 1 << i
+                if is_wide_sz:
+                    state.half_sz_dst_mask |= 1 << i
+                elif opc in _WIDENING_OPCS and not opc.endswith(('w', 'w2')):
+                    state.double_sz_dst_mask |= 1 << i
+                elif opc in double_sz_extra:
+                    state.double_sz_dst_mask |= 1 << i
+                if opc in _DOT_OPCS:
+                    state.flags |= DISASM_A64_DOT_DOUBLE_SZ
+                    state.double_sz_dst_mask |= 1 << i
+
+        vec_src_reg_set = frozenset({
+            'd5', 'd10', 'd16', 'sd5', 'sd16', 'q0', 'q5', 'q10', 'q16',
+            'q0p1', 'q0p2', 'q0p3', 'q4_16',
+        })
+        vec_src_extra_opcs = _WIDENING_OPCS | _NARROWING_OPCS | _VEC_Q_OPCS | frozenset({
+            'addp', 'faddp', 'fmaxv', 'fminv', 'fmaxnmv', 'fminnmv',
+            'fmlal', 'fmlal2', 'fmlsl', 'fmlsl2',
+        })
+        s5_vec_opcs = frozenset({'addp', 'faddp', 'fmaxp', 'fminp', 'fmaxnmp', 'fminnmp'})
+        for i, o in enumerate(srcs):
+            if opc in _VEC_Q16_ONLY_OPCS:
+                if o == 'q16':
+                    state.vec_src_mask |= 1 << i
+                continue
+            is_reg_vec = (o in vec_src_reg_set and not is_scalar_widening and
+                          (is_wide_sz or is_h_vec or opc in vec_src_extra_opcs))
+            if _is_dq_or_vec(o) or is_reg_vec or (o == 's5' and opc in s5_vec_opcs):
+                state.vec_src_mask |= 1 << i
+                if opc in _NARROWING_OPCS and not is_wide_sz:
+                    state.double_sz_src_mask |= 1 << i
+                elif opc in _WIDENING_2W_OPCS and i == 0:
+                    state.double_sz_src_mask |= 1 << i
+        return
+
+    if state.sz_src_idx < 0 and not is_sve:
+        if opc in ('tbl', 'tbx') and srcs == ['dq5', 'dq16', 'len']:
+            state.flags |= DISASM_A64_NEON_TBL
+            state.fixed_elem_sz = 0
+            state.vec_dst_mask = 1 << 0
+            state.vec_src_mask = 1 << 1
+            state.skip_src_mask |= 1 << 2
+        elif any(o.startswith('vdq_q_sd') for o in dsts + srcs):
+            for i, o in enumerate(dsts):
+                if o.startswith('vdq_q_sd'):
+                    state.vec_dst_mask |= 1 << i
+            for i, o in enumerate(srcs):
+                if o.startswith('vdq_q_sd'):
+                    state.vec_src_mask |= 1 << i
+        elif opc in _FIXED_BYTE_OPCS and (
+            any(_is_dq_or_vec(o) for o in dsts + srcs) or opc.startswith('aes')):
+            state.fixed_elem_sz = 0
+            for i, o in enumerate(dsts):
+                if _is_dq_or_vec(o) or o in _SIMD_Q_OR_D_EXACT:
+                    state.vec_dst_mask |= 1 << i
+            for i, o in enumerate(srcs):
+                if _is_dq_or_vec(o) or o in _SIMD_Q_OR_D_EXACT:
+                    state.vec_src_mask |= 1 << i
+        elif opc == 'addp' and dsts == ['d0'] and srcs == ['q5']:
+            state.fixed_elem_sz = 3
+            state.vec_src_mask |= 1 << 0
+        elif opc == 'movi' and dsts == ['q0']:
+            state.fixed_elem_sz = 3
+            state.vec_dst_mask |= 1 << 0
+        elif opc in ('pmull', 'pmull2'):
+            state.fixed_elem_sz = 3 if opc == 'pmull2' or (srcs and srcs[0] == 'q5') else 0
+            state.vec_dst_mask |= 1 << 0
+            state.double_sz_dst_mask |= 1 << 0
+            state.vec_src_mask |= (1 << 0) | (1 << 1)
+        elif opc == 'neg' and dsts == ['q0'] and srcs == ['q5']:
+            state.flags |= DISASM_A64_SCALAR_D
+
+
+def _compute_disasm_desc(p):
+    """Computes the AArch64 assembly syntax descriptor for pattern `p`."""
+    state = _DisasmDescState()
+    opc = p.opcode
+    if isinstance(p.opndset, str):
+        oset = p.opndset
+        if oset == 'b':
+            if opc == 'bl':
+                state.skip_dst_mask |= 1 << 0
+        elif oset == 'cbz':
+            state.flags |= DISASM_A64_CBZ
+        elif oset == 'tbz':
+            state.flags |= DISASM_A64_TBZ
+        elif oset == 'logic_imm':
+            state.flags |= DISASM_A64_LOGIC_IMM
+        elif oset == 'msr':
+            state.flags |= DISASM_A64_MSR
+        return state.to_desc()
+
+    dsts_raw, srcs_raw = p.opndset
+    dsts = [opnd_stem(o) for o in dsts_raw]
+    srcs = [opnd_stem(o) for o in srcs_raw]
+
+    is_sve = _is_sve_pattern(p, dsts, srcs)
+    if is_sve:
+        state.flags |= DISASM_A64_IS_SVE
+
+    _classify_mem_and_reg_lists(state, opc, dsts, srcs, srcs_raw, is_sve)
+    _compute_skip_and_modifiers(state, opc, dsts, srcs, srcs_raw, is_sve)
+    _compute_indexed_opnd(state, opc, dsts, srcs, is_sve)
+    _compute_vec_masks(state, opc, dsts, srcs, is_sve)
+    return state.to_desc()
+
+
+def generate_disasm_gen(patterns, opndtab):
+    """Generates disasm_gen.h mapping encoded instructions to AArch64 disasm descriptors."""
+    c = ['#ifndef AARCH64_DISASM_GEN_H', '#define AARCH64_DISASM_GEN_H 1', '']
+    for name, bit in _DISASM_A64_FLAG_SPECS:
+        c.append('#define %s (1ULL << %d)' % (name, bit))
+    c.append('')
+    c.append('typedef struct _aarch64_disasm_desc_t {')
+    for field in DisasmDesc._fields:
+        if field == 'flags':
+            ctype = 'uint64'
+        elif field.endswith('_mask'):
+            ctype = 'uint'
+        else:
+            ctype = 'int'
+        c.append('    %s %s;' % (ctype, field))
+    c.append('} aarch64_disasm_desc_t;')
+    c.append('')
+    descs = []
+    desc_to_idx = {}
+    pat_entries = []
+    for p in patterns:
+        d = _compute_disasm_desc(p)
+        if d not in desc_to_idx:
+            desc_to_idx[d] = len(descs)
+            descs.append(d)
+        not_zero_mask = 0
+        if not isinstance(p.opndset, str):
+            dsts_raw, srcs_raw = p.opndset
+            for ot in dsts_raw + srcs_raw:
+                not_zero_mask |= opndtab[ot].non_zero
+        pat_entries.append((p, desc_to_idx[d], not_zero_mask))
+
+    c.append('static const aarch64_disasm_desc_t aarch64_disasm_descs[] = {')
+    for idx, d in enumerate(descs):
+        vals = [f'{d[0]}ULL'] + [str(x) for x in d[1:]]
+        c.append('    /* %3d */ { %s },' % (idx, ', '.join(vals)))
+    c.append('};')
+    c.append('')
+    c.append('static int')
+    c.append('lookup_disasm_desc_idx(uint enc)')
+    c.append('{')
+
+    def leaf_sort_key(entry):
+        p, _, nz_mask = entry
+        fixed_bits = bin(ONES & p.ignored_bit_mask()).count('1')
+        return (-fixed_bits, nz_mask == 0, p.opcode, p.opcode_bits)
+
+    def gen_tree(entries, depth):
+        def indent(text):
+            c.append('%s%s' % ('    ' * depth, text))
+
+        def emit_leaf(leaf_entries):
+            else_str = ''
+            for p, d_idx, nz_mask in sorted(leaf_entries, key=leaf_sort_key):
+                nz_cond = ' && (enc & 0x%08x) != 0' % nz_mask if nz_mask else ''
+                indent('%sif ((enc & 0x%08x) == 0x%08x%s)' % (
+                    else_str, ONES & p.ignored_bit_mask(), p.opcode_bits, nz_cond))
+                indent('    return %d;' % d_idx)
+                if not else_str:
+                    else_str = 'else '
+
+        if len(entries) < 4:
+            emit_leaf(entries)
+            return
+
+        best_bit = -1
+        least = len(entries)
+        for bit in range(N):
+            b0 = 0
+            b1 = 0
+            for p, _, _ in entries:
+                if (1 << bit) & (~p.opcode_bits | p.opnd_bits | p.high_soft_bits):
+                    b0 += 1
+                if (1 << bit) & (p.opcode_bits | p.opnd_bits | p.high_soft_bits):
+                    b1 += 1
+            m = max(b0, b1)
+            if m < least:
+                best_bit = bit
+                least = m
+        if best_bit == -1:
+            emit_leaf(entries)
+            return
+        indent('if ((enc >> %d & 1) == 0) {' % best_bit)
+        e0 = [e for e in entries
+              if (1 << best_bit) & (~e[0].opcode_bits | e[0].opnd_bits | e[0].high_soft_bits)]
+        e1 = [e for e in entries
+              if (1 << best_bit) & (e[0].opcode_bits | e[0].opnd_bits | e[0].high_soft_bits)]
+        gen_tree(e0, depth + 1)
+        indent('} else {')
+        gen_tree(e1, depth + 1)
+        indent('}')
+
+    gen_tree(pat_entries, 1)
+    c.append('    return -1;')
+    c.append('}')
+    c.append('')
+    c.append('#endif /* AARCH64_DISASM_GEN_H */')
+    return '\n'.join(c) + '\n'
+
+
 def main():
     if len(sys.argv) != 3:
         print('Usage: codec.py path/to/input_dir path/to/output_dir')
@@ -830,6 +1558,8 @@ def main():
                      opcode_header + generate_isa_features(isa_feature_patterns))
     write_if_changed(os.path.join(output_dir, 'isa_feature_names.h'),
                      opcode_header + generate_isa_feature_names(isa_feature_patterns))
+    write_if_changed(os.path.join(output_dir, 'disasm_gen.h'),
+                     opcode_header + generate_disasm_gen(opcode_api_patterns, opndtab))
 
 
 if __name__ == '__main__':

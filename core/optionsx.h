@@ -231,7 +231,7 @@ OPTION(bool, syntax_intel, "use Intel disassembly syntax")
 OPTION(bool, syntax_att, "use AT&T disassembly syntax")
 OPTION(bool, syntax_arm, "use ARM (32-bit) disassembly syntax")
 OPTION(bool, syntax_riscv, "use RISC-V disassembly syntax")
-/* TODO i#4382: Add syntax_aarch64. */
+OPTION(bool, syntax_aarch64, "use AArch64 disassembly syntax")
 /* whether to mark gray-area instrs as invalid when we know the length (i#1118) */
 OPTION(bool, decode_strict, "mark all known-invalid instructions as invalid")
 OPTION(uint, disasm_mask, "disassembly style as a dr_disasm_flags_t bitmask")

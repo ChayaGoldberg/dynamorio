@@ -115,6 +115,13 @@ void
 print_opcode_name(instr_t *instr, const char *name, char *buf, size_t bufsz,
                   size_t *sofar DR_PARAM_OUT);
 
+#ifdef AARCH64
+void
+instr_disassemble_aarch64(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT,
+                          dcontext_t *dcontext, instr_t *instr, uint raw_enc,
+                          bool has_raw_enc);
+#endif
+
 #ifdef X86
 bool
 optype_is_evex_mask_arch(byte optype);
@@ -148,6 +155,9 @@ disassemble_options_init(void)
     if (DYNAMO_OPTION(syntax_riscv)) {
         flags |= DR_DISASM_RISCV;
     }
+    if (DYNAMO_OPTION(syntax_aarch64)) {
+        flags |= DR_DISASM_AARCH64;
+    }
     /* This option is separate as it's not strictly a disasm style */
     dynamo_options.decode_strict = TESTANY(DR_DISASM_STRICT_INVALID, flags);
     if (DYNAMO_OPTION(decode_strict))
@@ -173,7 +183,7 @@ disassemble_set_syntax(dr_disasm_flags_t flags)
 static inline bool
 dsts_first(void)
 {
-    return TESTANY(DR_DISASM_INTEL | DR_DISASM_ARM | DR_DISASM_RISCV,
+    return TESTANY(DR_DISASM_INTEL | DR_DISASM_ARM | DR_DISASM_RISCV | DR_DISASM_AARCH64,
                    DYNAMO_OPTION(disasm_mask));
 }
 
@@ -186,28 +196,39 @@ opmask_with_dsts(void)
 #endif
 
 static void
+internal_instr_disassemble_with_enc(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT,
+                                    dcontext_t *dcontext, instr_t *instr, uint raw_enc,
+                                    bool has_raw_enc);
+
+static void
 internal_instr_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT,
-                           dcontext_t *dcontext, instr_t *instr);
+                           dcontext_t *dcontext, instr_t *instr)
+{
+    internal_instr_disassemble_with_enc(buf, bufsz, sofar, dcontext, instr, 0, false);
+}
 
 static inline const char *
 immed_prefix(void)
 {
     return (TESTANY(DR_DISASM_INTEL | DR_DISASM_RISCV, DYNAMO_OPTION(disasm_mask))
                 ? ""
-                : (TESTANY(DR_DISASM_ARM, DYNAMO_OPTION(disasm_mask)) ? "#" : "$"));
+                : (TESTANY(DR_DISASM_ARM | DR_DISASM_AARCH64, DYNAMO_OPTION(disasm_mask))
+                       ? "#"
+                       : "$"));
 }
 
 void
 reg_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT, reg_id_t reg,
                 dr_opnd_flags_t flags, const char *prefix, const char *suffix)
 {
-    print_to_buffer(buf, bufsz, sofar,
-                    TESTANY(DR_DISASM_INTEL | DR_DISASM_ARM | DR_DISASM_RISCV,
-                            DYNAMO_OPTION(disasm_mask))
-                        ? "%s%s%s%s"
-                        : "%s%s%%%s%s",
-                    prefix, TESTANY(DR_OPND_NEGATED, flags) ? "-" : "",
-                    get_register_name(reg), suffix);
+    print_to_buffer(
+        buf, bufsz, sofar,
+        TESTANY(DR_DISASM_INTEL | DR_DISASM_ARM | DR_DISASM_RISCV | DR_DISASM_AARCH64,
+                DYNAMO_OPTION(disasm_mask))
+            ? "%s%s%s%s"
+            : "%s%s%%%s%s",
+        prefix, TESTANY(DR_OPND_NEGATED, flags) ? "-" : "", get_register_name(reg),
+        suffix);
 }
 
 static const char *
@@ -351,7 +372,7 @@ opnd_mem_disassemble_prefix(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOU
             print_to_buffer(buf, bufsz, sofar, "%s ptr [", size_str);
         else /* assume size implied by opcode */
             print_to_buffer(buf, bufsz, sofar, "[");
-    } else if (TESTANY(DR_DISASM_ARM, DYNAMO_OPTION(disasm_mask))) {
+    } else if (TESTANY(DR_DISASM_ARM | DR_DISASM_AARCH64, DYNAMO_OPTION(disasm_mask))) {
         print_to_buffer(buf, bufsz, sofar, "[");
     }
 }
@@ -380,16 +401,19 @@ opnd_base_disp_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT
     if (seg != REG_NULL)
         reg_disassemble(buf, bufsz, sofar, seg, 0, "", ":");
 
-    if (TESTANY(DR_DISASM_INTEL | DR_DISASM_ARM, DYNAMO_OPTION(disasm_mask))) {
+    if (TESTANY(DR_DISASM_INTEL | DR_DISASM_ARM | DR_DISASM_AARCH64,
+                DYNAMO_OPTION(disasm_mask))) {
         if (base != REG_NULL)
             reg_disassemble(buf, bufsz, sofar, base, 0, "", base_suffix);
         if (index != REG_NULL) {
-            reg_disassemble(
-                buf, bufsz, sofar, index, opnd_get_flags(opnd),
-                (base != REG_NULL && !TESTANY(DR_OPND_NEGATED, opnd_get_flags(opnd)))
-                    ? "+"
-                    : "",
-                index_suffix);
+            const char *idx_sep = "";
+            if (base != REG_NULL && !TESTANY(DR_OPND_NEGATED, opnd_get_flags(opnd))) {
+                idx_sep = IF_AARCH64_ELSE(
+                    TESTANY(DR_DISASM_AARCH64, DYNAMO_OPTION(disasm_mask)) ? ", " : "+",
+                    "+");
+            }
+            reg_disassemble(buf, bufsz, sofar, index, opnd_get_flags(opnd), idx_sep,
+                            index_suffix);
             opnd_base_disp_scale_disassemble(buf, bufsz, sofar, opnd);
         }
     }
@@ -404,7 +428,7 @@ opnd_base_disp_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT
             /* windbg negates if top byte is 0xff
              * for x64 udis86 negates if at all negative
              */
-            if (TESTANY(DR_DISASM_ARM, DYNAMO_OPTION(disasm_mask)))
+            if (TESTANY(DR_DISASM_ARM | DR_DISASM_AARCH64, DYNAMO_OPTION(disasm_mask)))
                 print_to_buffer(buf, bufsz, sofar, ", #");
             if (IF_X64_ELSE(disp < 0, (disp & 0xff000000) == 0xff000000)) {
                 disp = -disp;
@@ -412,7 +436,8 @@ opnd_base_disp_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT
             } else if (base != REG_NULL || index != REG_NULL) {
                 if (TESTANY(DR_OPND_NEGATED, opnd_get_flags(opnd)))
                     print_to_buffer(buf, bufsz, sofar, "-");
-                else if (!TESTANY(DR_DISASM_ARM, DYNAMO_OPTION(disasm_mask)))
+                else if (!TESTANY(DR_DISASM_ARM | DR_DISASM_AARCH64,
+                                  DYNAMO_OPTION(disasm_mask)))
                     print_to_buffer(buf, bufsz, sofar, "+");
             }
         } else if (TESTANY(DR_DISASM_ATT, DYNAMO_OPTION(disasm_mask))) {
@@ -426,7 +451,7 @@ opnd_base_disp_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT
                 print_to_buffer(buf, bufsz, sofar, "-");
             }
         }
-        if (TESTANY(DR_DISASM_ARM, DYNAMO_OPTION(disasm_mask)))
+        if (TESTANY(DR_DISASM_ARM | DR_DISASM_AARCH64, DYNAMO_OPTION(disasm_mask)))
             print_to_buffer(buf, bufsz, sofar, "%d", disp);
         else if (TESTANY(DR_DISASM_RISCV, DYNAMO_OPTION(disasm_mask)) &&
                  TESTANY(opnd_get_flags(opnd), DR_OPND_IMM_PRINT_DECIMAL))
@@ -439,7 +464,8 @@ opnd_base_disp_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT
             print_to_buffer(buf, bufsz, sofar, "0x%08x", disp);
     }
 
-    if (!TESTANY(DR_DISASM_INTEL | DR_DISASM_ARM, DYNAMO_OPTION(disasm_mask))) {
+    if (!TESTANY(DR_DISASM_INTEL | DR_DISASM_ARM | DR_DISASM_AARCH64,
+                 DYNAMO_OPTION(disasm_mask))) {
         if (base != REG_NULL || index != REG_NULL) {
             print_to_buffer(buf, bufsz, sofar, "(");
             if (base != REG_NULL)
@@ -453,7 +479,8 @@ opnd_base_disp_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT
         }
     }
 
-    if (TESTANY(DR_DISASM_INTEL | DR_DISASM_ARM, DYNAMO_OPTION(disasm_mask)))
+    if (TESTANY(DR_DISASM_INTEL | DR_DISASM_ARM | DR_DISASM_AARCH64,
+                DYNAMO_OPTION(disasm_mask)))
         print_to_buffer(buf, bufsz, sofar, "]");
 }
 
@@ -633,6 +660,34 @@ print_known_pc_target(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT,
     return printed;
 }
 
+#ifndef LINUX_KERNEL
+static void
+print_immed_float(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT, double val)
+{
+    uint top;
+    uint bottom;
+    const char *sign;
+    double_print(val, 6, &top, &bottom, &sign);
+    if (TESTANY(DR_DISASM_AARCH64, DYNAMO_OPTION(disasm_mask))) {
+        char frac[8];
+        if ((uint)bottom >= 1000000u ||
+            d_r_snprintf(frac, sizeof(frac), "%.6u", bottom) < 0) {
+            print_to_buffer(buf, bufsz, sofar, "%s%s%u.%.6u", immed_prefix(), sign, top,
+                            bottom);
+            return;
+        }
+        int flen = 6;
+        while (flen > 1 && frac[flen - 1] == '0')
+            flen--;
+        frac[flen] = '\0';
+        print_to_buffer(buf, bufsz, sofar, "%s%s%u.%s", immed_prefix(), sign, top, frac);
+    } else {
+        print_to_buffer(buf, bufsz, sofar, "%s%s%u.%.6u", immed_prefix(), sign, top,
+                        bottom);
+    }
+}
+#endif
+
 void
 internal_opnd_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT,
                           dcontext_t *dcontext, opnd_t opnd, bool use_size_sfx)
@@ -657,14 +712,27 @@ internal_opnd_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT,
          * We rely on instr_disassemble to temporarily change operand
          * size to sign-extend to match the size of adjacent operands.
          */
+#ifdef AARCH64
+        if (TESTANY(opnd_get_flags(opnd), DR_OPND_IS_PREDICATE_CONSTRAINT) &&
+            !aarch64_predicate_constraint_is_mapped(val)) {
+            print_to_buffer(buf, bufsz, sofar, aarch64_predicate_constraint_string(val));
+        } else if (TESTANY(DR_DISASM_AARCH64, DYNAMO_OPTION(disasm_mask))) {
+            if (val < 0) {
+                print_to_buffer(buf, bufsz, sofar, "#-" UINT64_FORMAT_STRING,
+                                -(uint64)val);
+            } else if ((uint64)val >= 0x10000) {
+                print_to_buffer(buf, bufsz, sofar, "#0x" HEX64_FORMAT_STRING,
+                                (uint64)val);
+            } else {
+                print_to_buffer(buf, bufsz, sofar, "#" INT64_FORMAT_STRING, (int64)val);
+            }
+        } else
+#else
         if (TESTANY(DR_DISASM_ARM, DYNAMO_OPTION(disasm_mask))) {
             print_to_buffer(buf, bufsz, sofar, "%s%s%d", immed_prefix(), sign, (uint)val);
-#ifdef AARCH64
-        } else if (TESTANY(opnd_get_flags(opnd), DR_OPND_IS_PREDICATE_CONSTRAINT) &&
-                   !aarch64_predicate_constraint_is_mapped(val)) {
-            print_to_buffer(buf, bufsz, sofar, aarch64_predicate_constraint_string(val));
+        } else
 #endif
-        } else if (sz <= 1) {
+            if (sz <= 1) {
             print_to_buffer(buf, bufsz, sofar, "%s%s0x%02x", immed_prefix(), sign,
                             (uint)((byte)val));
         } else if (sz <= 2) {
@@ -686,14 +754,8 @@ internal_opnd_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT,
     case IMMED_FLOAT_kind: {
 #ifndef LINUX_KERNEL
         /* Save floating state for float printing. */
-        PRESERVE_FLOATING_POINT_STATE({
-            uint top;
-            uint bottom;
-            const char *sign;
-            double_print(opnd_get_immed_float(opnd), 6, &top, &bottom, &sign);
-            print_to_buffer(buf, bufsz, sofar, "%s%s%u.%.6u", immed_prefix(), sign, top,
-                            bottom);
-        });
+        PRESERVE_FLOATING_POINT_STATE(
+            { print_immed_float(buf, bufsz, sofar, opnd_get_immed_float(opnd)); });
 #else
         print_to_buffer(buf, bufsz, sofar, "%s0x%08x", immed_prefix(),
                         *(const uint *)&opnd.value.immed_float);
@@ -707,14 +769,8 @@ internal_opnd_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT,
          */
     case IMMED_DOUBLE_kind: {
 #    ifndef LINUX_KERNEL
-        PRESERVE_FLOATING_POINT_STATE({
-            uint top;
-            uint bottom;
-            const char *sign;
-            double_print(opnd_get_immed_double(opnd), 6, &top, &bottom, &sign);
-            print_to_buffer(buf, bufsz, sofar, "%s%s%u.%.6u", immed_prefix(), sign, top,
-                            bottom);
-        });
+        PRESERVE_FLOATING_POINT_STATE(
+            { print_immed_float(buf, bufsz, sofar, opnd_get_immed_double(opnd)); });
 #    else
         print_to_buffer(buf, bufsz, sofar, "%s0x" ZHEX64_FORMAT_STRING, immed_prefix(),
                         *(const uint64 *)&opnd.value.immed_double);
@@ -725,7 +781,11 @@ internal_opnd_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT,
     case PC_kind: {
         app_pc target = opnd_get_pc(opnd);
         if (!print_known_pc_target(buf, bufsz, sofar, dcontext, target)) {
-            print_to_buffer(buf, bufsz, sofar, "%s" PFX, immed_prefix(), target);
+            const char *pc_pfx = IF_AARCH64_ELSE(
+                TESTANY(DR_DISASM_AARCH64, DYNAMO_OPTION(disasm_mask)) ? ""
+                                                                       : immed_prefix(),
+                immed_prefix());
+            print_to_buffer(buf, bufsz, sofar, "%s" PFX, pc_pfx, target);
         }
         break;
     }
@@ -752,7 +812,14 @@ internal_opnd_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT,
         break;
     case BASE_DISP_kind: opnd_base_disp_disassemble(buf, bufsz, sofar, opnd); break;
 #if defined(X64) || defined(ARM)
-    case REL_ADDR_kind: print_to_buffer(buf, bufsz, sofar, "<rel> ");
+    case REL_ADDR_kind:
+#    ifdef AARCH64
+        if (TESTANY(DR_DISASM_AARCH64, DYNAMO_OPTION(disasm_mask))) {
+            print_to_buffer(buf, bufsz, sofar, PFX, opnd_get_addr(opnd));
+            break;
+        }
+#    endif
+        print_to_buffer(buf, bufsz, sofar, "<rel> ");
 #    ifdef X64
         DR_FALLTHROUGH;
     case ABS_ADDR_kind:
@@ -883,7 +950,17 @@ internal_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT,
                                                                next_pc, &instr);
     }
 
-    internal_instr_disassemble(buf, bufsz, sofar, dcontext, &instr);
+    uint raw_enc = 0;
+    bool has_raw_enc = false;
+#ifdef AARCH64
+    if (valid && instr_isa_mode != DR_ISA_REGDEPS &&
+        (next_pc - pc) == AARCH64_INSTR_SIZE) {
+        memcpy(&raw_enc, pc, sizeof(raw_enc));
+        has_raw_enc = true;
+    }
+#endif
+    internal_instr_disassemble_with_enc(buf, bufsz, sofar, dcontext, &instr, raw_enc,
+                                        has_raw_enc);
 
     /* XXX: should we give caller control over whether \n or \r\n? */
     print_to_buffer(buf, bufsz, sofar, "\n");
@@ -1251,14 +1328,19 @@ print_category_names_to_buffer(char *buf, size_t bufsz, size_t *sofar, uint cate
  * Prints each operand with leading zeros indicating the size.
  */
 static void
-internal_instr_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT,
-                           dcontext_t *dcontext, instr_t *instr)
+internal_instr_disassemble_with_enc(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT,
+                                    dcontext_t *dcontext, instr_t *instr, uint raw_enc,
+                                    bool has_raw_enc)
 {
     int i;
     const char *name;
     int name_width = 6;
     bool use_size_sfx = false;
     size_t offs_pre_name, offs_post_name, offs_pre_opnds;
+#ifndef AARCH64
+    (void)raw_enc;
+    (void)has_raw_enc;
+#endif
 
     /* Print the instruction categories instead of opcode for DR_ISA_REGDEPS
      * instructions. Print the operation size right after.
@@ -1320,12 +1402,14 @@ internal_instr_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT
         return;
     }
 
-    if (TESTANY(DR_DISASM_INTEL | DR_DISASM_ATT | DR_DISASM_ARM,
+    if (TESTANY(DR_DISASM_INTEL | DR_DISASM_ATT | DR_DISASM_ARM | DR_DISASM_AARCH64,
                 DYNAMO_OPTION(disasm_mask))) {
 #ifdef AARCH64
-        /* TODO i#4382: Implement DR_DISASM_AARCH64. */
-        SYSLOG_INTERNAL_WARNING_ONCE("Selected disassembly style is not implemented for "
-                                     "AArch64: no operands will be printed.");
+        if (!TESTANY(DR_DISASM_AARCH64, DYNAMO_OPTION(disasm_mask))) {
+            /* TODO i#4382: Implement other disassembly styles for AArch64. */
+            SYSLOG_INTERNAL_WARNING_ONCE("Selected disassembly style is not implemented "
+                                         "for AArch64: no operands will be printed.");
+        }
 #endif
         if (instr_get_isa_mode(instr) == DR_ISA_REGDEPS) {
             SYSLOG_INTERNAL_WARNING_ONCE(
@@ -1333,7 +1417,16 @@ internal_instr_disassemble(char *buf, size_t bufsz, size_t *sofar DR_PARAM_INOUT
                 "for DR_ISA_REGDEPS: no operands will be printed.");
             return;
         }
+#ifdef AARCH64
+        if (TESTANY(DR_DISASM_AARCH64, DYNAMO_OPTION(disasm_mask))) {
+            instr_disassemble_aarch64(buf, bufsz, sofar, dcontext, instr, raw_enc,
+                                      has_raw_enc);
+        } else {
+            instr_disassemble_opnds_noimplicit(buf, bufsz, sofar, dcontext, instr);
+        }
+#else
         instr_disassemble_opnds_noimplicit(buf, bufsz, sofar, dcontext, instr);
+#endif
         /* we avoid trailing spaces if no operands */
         if (*sofar == offs_pre_opnds) {
             *sofar = offs_post_name;

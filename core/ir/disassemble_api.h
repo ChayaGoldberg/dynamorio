@@ -92,15 +92,21 @@ typedef enum {
      * displayed.
      */
     DR_DISASM_RISCV = 0x20,
+    /**
+     * Requests standard AArch64 assembler syntax for disassembly.  This
+     * sets the same option that is controlled by the runtime option
+     * \p -syntax_aarch64.  Implicit operands are not displayed.
+     */
+    DR_DISASM_AARCH64 = 0x40,
 } dr_disasm_flags_t;
-/* TODO i#4382: Add DR_DISASM_AARCH64. */
 
 DR_API
 /**
  * Sets the disassembly style and decoding options.
  * The default is to use DR's custom syntax, unless one of the \ref op_syntax_intel
  * "-syntax_intel", \ref op_syntax_att "-syntax_att", \ref op_syntax_arm
- * "-syntax_arm", or \ref op_syntax_riscv "-syntax_riscv" runtime options is specified.
+ * "-syntax_arm", \ref op_syntax_riscv "-syntax_riscv", or \ref op_syntax_aarch64
+ * "-syntax_aarch64" runtime options is specified.
  */
 void
 disassemble_set_syntax(dr_disasm_flags_t flags);

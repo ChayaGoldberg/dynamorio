@@ -235,6 +235,49 @@ run_test(void *dc, const char *file, bool verbose)
     }
 }
 
+static bool
+check_aarch64_syntax(void *dc)
+{
+    static const struct {
+        uint enc;
+        const char *expected;
+    } cases[] = {
+        { 0x54000000, "b.eq   0x0000000010000000\n" },
+        { 0x8b020020, "add    x0, x1, x2, lsl #0\n" },
+        { 0xd1004020, "sub    x0, x1, #16\n" },
+        { 0xf9400420, "ldr    x0, [x1, #8]\n" },
+        { 0xaa020020, "orr    x0, x1, x2, lsl #0\n" },
+        { 0x0e20b820, "abs    v0.8b, v1.8b\n" },
+        { 0x8800fc41, "stlxr  w0, w1, [x2]\n" },
+        { 0xf8280041, "ldadd  x8, x1, [x2]\n" },
+        { 0xf8288041, "swp    x8, x1, [x2]\n" },
+        { 0x6e184420, "ins    v0.d[1], v1.d[1]\n" },
+        { 0x0ee2e270, "pmull  v16.1q, v19.1d, v2.1d\n" },
+        { 0x4ee2e270, "pmull2 v16.1q, v19.2d, v2.2d\n" },
+        { 0xd503223f, "psb    csync\n" },
+        { 0xd5033fbf, "dmb    sy\n" },
+        { 0xd5033fdf, "isb\n" },
+        { 0x6f00f400, "fmov   v0.2d, #2.0\n" },
+        { 0x7ee0b820, "neg    d0, d1\n" },
+    };
+    bool ok = true;
+    disassemble_set_syntax(DR_DISASM_AARCH64);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char buf[128] = "";
+        int len = 0;
+        uint enc = cases[i].enc;
+        byte *next = disassemble_to_buffer(dc, (byte *)&enc, ORIG_PC, false, false, buf,
+                                           sizeof(buf), &len);
+        if (next == NULL || strcmp(buf, cases[i].expected) != 0) {
+            dr_printf("Error: AArch64 syntax differs for %08x: '%s' vs '%s'\n", enc, buf,
+                      cases[i].expected);
+            ok = false;
+        }
+    }
+    disassemble_set_syntax(DR_DISASM_DR);
+    return ok;
+}
+
 void
 run_decode(void *dc, const char *encoding)
 {
@@ -270,6 +313,8 @@ main(int argc, char *argv[])
     }
 
     int res = run_test(dc, argv[2], (strcmp(argv[1], "-v") == 0));
+    if (res == 0 && !check_aarch64_syntax(dc))
+        res = 1;
     dr_standalone_exit();
     return res;
 }
